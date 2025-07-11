@@ -1,0 +1,191 @@
+(define-constant contract-owner tx-sender)
+(define-constant err-owner-only (err u100))
+(define-constant err-not-found (err u101))
+(define-constant err-insufficient-balance (err u102))
+(define-constant err-invalid-amount (err u103))
+(define-constant err-project-not-active (err u104))
+(define-constant err-unauthorized (err u105))
+(define-constant err-already-exists (err u106))
+
+(define-data-var project-id-nonce uint u0)
+(define-data-var offset-id-nonce uint u0)
+
+(define-map projects uint {
+  owner: principal,
+  name: (string-ascii 50),
+  description: (string-ascii 200),
+  total-offsets: uint,
+  available-offsets: uint,
+  price-per-offset: uint,
+  reputation-score: uint,
+  audit-count: uint,
+  successful-audits: uint,
+  created-at: uint,
+  active: bool
+})
+
+(define-map offsets uint {
+  project-id: uint,
+  owner: principal,
+  amount: uint,
+  purchased-at: uint,
+  verified: bool
+})
+
+(define-map user-balances principal uint)
+(define-map project-auditors uint (list 20 principal))
+
+(define-public (register-project (name (string-ascii 50)) (description (string-ascii 200)) (total-offsets uint) (price-per-offset uint))
+  (let ((project-id (+ (var-get project-id-nonce) u1)))
+    (asserts! (> total-offsets u0) err-invalid-amount)
+    (asserts! (> price-per-offset u0) err-invalid-amount)
+    (map-set projects project-id {
+      owner: tx-sender,
+      name: name,
+      description: description,
+      total-offsets: total-offsets,
+      available-offsets: total-offsets,
+      price-per-offset: price-per-offset,
+      reputation-score: u50,
+      audit-count: u0,
+      successful-audits: u0,
+      created-at: stacks-block-height,
+      active: true
+    })
+    (var-set project-id-nonce project-id)
+    (ok project-id)
+  )
+)
+
+(define-public (purchase-offsets (project-id uint) (amount uint))
+  (let (
+    (project (unwrap! (map-get? projects project-id) err-not-found))
+    (total-cost (* amount (get price-per-offset project)))
+    (offset-id (+ (var-get offset-id-nonce) u1))
+  )
+    (asserts! (get active project) err-project-not-active)
+    (asserts! (>= (get available-offsets project) amount) err-insufficient-balance)
+    (asserts! (> amount u0) err-invalid-amount)
+    
+    (try! (stx-transfer? total-cost tx-sender (get owner project)))
+    
+    (map-set projects project-id (merge project {
+      available-offsets: (- (get available-offsets project) amount)
+    }))
+    
+    (map-set offsets offset-id {
+      project-id: project-id,
+      owner: tx-sender,
+      amount: amount,
+      purchased-at: stacks-block-height,
+      verified: false
+    })
+    
+    (var-set offset-id-nonce offset-id)
+    (ok offset-id)
+  )
+)
+
+(define-public (add-auditor (project-id uint) (auditor principal))
+  (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+    (asserts! (is-eq tx-sender (get owner project)) err-unauthorized)
+    (let ((current-auditors (default-to (list) (map-get? project-auditors project-id))))
+      (asserts! (< (len current-auditors) u20) err-insufficient-balance)
+      (map-set project-auditors project-id (unwrap! (as-max-len? (append current-auditors auditor) u20) err-insufficient-balance))
+      (ok true)
+    )
+  )
+)
+
+(define-public (conduct-audit (project-id uint) (success bool))
+  (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+    (asserts! (is-some (index-of (default-to (list) (map-get? project-auditors project-id)) tx-sender)) err-unauthorized)
+    (let (
+      (new-audit-count (+ (get audit-count project) u1))
+      (new-successful-audits (if success (+ (get successful-audits project) u1) (get successful-audits project)))
+      (new-reputation-score (calculate-reputation-score new-successful-audits new-audit-count))
+    )
+      (map-set projects project-id (merge project {
+        audit-count: new-audit-count,
+        successful-audits: new-successful-audits,
+        reputation-score: new-reputation-score
+      }))
+      (ok new-reputation-score)
+    )
+  )
+)
+
+(define-public (verify-offset (offset-id uint))
+  (let ((offset (unwrap! (map-get? offsets offset-id) err-not-found)))
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (map-set offsets offset-id (merge offset { verified: true }))
+    (ok true)
+  )
+)
+
+(define-public (deactivate-project (project-id uint))
+  (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+    (asserts! (is-eq tx-sender (get owner project)) err-unauthorized)
+    (map-set projects project-id (merge project { active: false }))
+    (ok true)
+  )
+)
+
+(define-public (update-project-price (project-id uint) (new-price uint))
+  (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+    (asserts! (is-eq tx-sender (get owner project)) err-unauthorized)
+    (asserts! (> new-price u0) err-invalid-amount)
+    (map-set projects project-id (merge project { price-per-offset: new-price }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-project (project-id uint))
+  (map-get? projects project-id)
+)
+
+(define-read-only (get-offset (offset-id uint))
+  (map-get? offsets offset-id)
+)
+
+(define-read-only (get-project-auditors (project-id uint))
+  (map-get? project-auditors project-id)
+)
+
+(define-read-only (get-reputation-score (project-id uint))
+  (match (map-get? projects project-id)
+    project (some (get reputation-score project))
+    none
+  )
+)
+
+(define-read-only (get-user-offsets (user principal))
+  (fold check-offset-ownership (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19 u20) (list))
+)
+
+(define-private (check-offset-ownership (offset-id uint) (acc (list 20 uint)))
+  (match (map-get? offsets offset-id)
+    offset (if (is-eq (get owner offset) tx-sender)
+             (unwrap! (as-max-len? (append acc offset-id) u20) acc)
+             acc)
+    acc
+  )
+)
+
+(define-private (calculate-reputation-score (successful-audits uint) (total-audits uint))
+  (if (is-eq total-audits u0)
+    u50
+    (let ((success-rate (/ (* successful-audits u100) total-audits)))
+      (if (> success-rate u80)
+        (+ u70 (/ (- success-rate u80) u2))
+        (if (> success-rate u60)
+          (+ u50 success-rate)
+          (if (> success-rate u40)
+            (+ u30 (/ success-rate u2))
+            (/ success-rate u2)
+          )
+        )
+      )
+    )
+  )
+)
