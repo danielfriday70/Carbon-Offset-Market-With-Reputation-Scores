@@ -7,6 +7,12 @@
 (define-constant err-unauthorized (err u105))
 (define-constant err-already-exists (err u106))
 
+(define-constant err-offset-already-retired (err u107))
+(define-constant err-offset-not-owned (err u108))
+(define-constant err-invalid-dedication (err u109))
+
+(define-data-var total-retired-offsets uint u0)
+
 (define-data-var project-id-nonce uint u0)
 (define-data-var offset-id-nonce uint u0)
 
@@ -187,5 +193,67 @@
         )
       )
     )
+  )
+)
+
+
+(define-map retired-offsets uint {
+  original-owner: principal,
+  project-id: uint,
+  amount: uint,
+  dedication: (string-ascii 100),
+  retired-at: uint,
+  retirement-ceremony-id: uint
+})
+
+(define-data-var ceremony-id-nonce uint u0)
+
+(define-public (retire-offset (offset-id uint) (dedication (string-ascii 100)))
+  (let (
+    (offset-data (unwrap! (map-get? offsets offset-id) err-not-found))
+    (ceremony-id (+ (var-get ceremony-id-nonce) u1))
+  )
+    (asserts! (is-eq tx-sender (get owner offset-data)) err-offset-not-owned)
+    (asserts! (is-none (map-get? retired-offsets offset-id)) err-offset-already-retired)
+    (asserts! (> (len dedication) u0) err-invalid-dedication)
+    
+    (map-set retired-offsets offset-id {
+      original-owner: tx-sender,
+      project-id: (get project-id offset-data),
+      amount: (get amount offset-data),
+      dedication: dedication,
+      retired-at: stacks-block-height,
+      retirement-ceremony-id: ceremony-id
+    })
+    
+    (var-set ceremony-id-nonce ceremony-id)
+    (var-set total-retired-offsets (+ (var-get total-retired-offsets) (get amount offset-data)))
+    
+    (ok ceremony-id)
+  )
+)
+
+(define-read-only (get-retirement-ceremony (offset-id uint))
+  (map-get? retired-offsets offset-id)
+)
+
+(define-read-only (is-offset-retired (offset-id uint))
+  (is-some (map-get? retired-offsets offset-id))
+)
+
+(define-read-only (get-total-retired-offsets)
+  (var-get total-retired-offsets)
+)
+
+(define-read-only (get-user-retired-offsets (user principal))
+  (fold check-retirement-ownership (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19 u20) u0)
+)
+
+(define-private (check-retirement-ownership (offset-id uint) (acc uint))
+  (match (map-get? retired-offsets offset-id)
+    retirement (if (is-eq (get original-owner retirement) tx-sender)
+                 (+ acc (get amount retirement))
+                 acc)
+    acc
   )
 )
