@@ -475,3 +475,98 @@
             ))
     )
 )
+
+
+(define-constant err-rental-not-found (err u110))
+(define-constant err-rental-expired (err u111))
+(define-constant err-rental-active (err u112))
+(define-constant err-invalid-duration (err u113))
+
+(define-data-var rental-id-nonce uint u0)
+
+(define-map rental-listings
+    uint
+    {
+        offset-id: uint,
+        lender: principal,
+        rental-price: uint,
+        duration-blocks: uint,
+        available: bool,
+    }
+)
+
+(define-map active-rentals
+    uint
+    {
+        rental-id: uint,
+        renter: principal,
+        started-at: uint,
+        ends-at: uint,
+    }
+)
+
+(define-public (create-rental-listing
+        (offset-id uint)
+        (rental-price uint)
+        (duration-blocks uint)
+    )
+    (let (
+            (offset-data (unwrap! (map-get? offsets offset-id) err-not-found))
+            (rental-id (+ (var-get rental-id-nonce) u1))
+        )
+        (asserts! (is-eq tx-sender (get owner offset-data)) err-offset-not-owned)
+        (asserts! (is-none (map-get? retired-offsets offset-id)) err-offset-already-retired)
+        (asserts! (is-none (map-get? active-rentals offset-id)) err-rental-active)
+        (asserts! (> rental-price u0) err-invalid-amount)
+        (asserts! (> duration-blocks u0) err-invalid-duration)
+        (map-set rental-listings rental-id {
+            offset-id: offset-id,
+            lender: tx-sender,
+            rental-price: rental-price,
+            duration-blocks: duration-blocks,
+            available: true,
+        })
+        (var-set rental-id-nonce rental-id)
+        (ok rental-id)
+    )
+)
+
+(define-public (rent-offset (rental-id uint))
+    (let (
+            (listing (unwrap! (map-get? rental-listings rental-id) err-rental-not-found))
+            (offset-id (get offset-id listing))
+            (ends-at (+ stacks-block-height (get duration-blocks listing)))
+        )
+        (asserts! (get available listing) err-rental-not-found)
+        (asserts! (is-none (map-get? active-rentals offset-id)) err-rental-active)
+        (try! (stx-transfer? (get rental-price listing) tx-sender (get lender listing)))
+        (map-set rental-listings rental-id (merge listing { available: false }))
+        (map-set active-rentals offset-id {
+            rental-id: rental-id,
+            renter: tx-sender,
+            started-at: stacks-block-height,
+            ends-at: ends-at,
+        })
+        (ok ends-at)
+    )
+)
+
+(define-public (end-rental (offset-id uint))
+    (let ((rental (unwrap! (map-get? active-rentals offset-id) err-rental-not-found)))
+        (asserts! (>= stacks-block-height (get ends-at rental)) err-rental-active)
+        (map-delete active-rentals offset-id)
+        (ok true)
+    )
+)
+
+(define-read-only (get-rental-listing (rental-id uint))
+    (map-get? rental-listings rental-id)
+)
+
+(define-read-only (get-active-rental (offset-id uint))
+    (map-get? active-rentals offset-id)
+)
+
+(define-read-only (is-offset-rented (offset-id uint))
+    (is-some (map-get? active-rentals offset-id))
+)
