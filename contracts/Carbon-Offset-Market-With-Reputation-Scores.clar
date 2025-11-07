@@ -17,6 +17,9 @@
 (define-constant err-offset-not-owned (err u108))
 (define-constant err-invalid-dedication (err u109))
 
+(define-constant err-discount-exists (err u114))
+(define-constant err-invalid-discount (err u115))
+
 (define-data-var total-retired-offsets uint u0)
 
 (define-data-var project-id-nonce uint u0)
@@ -569,4 +572,78 @@
 
 (define-read-only (is-offset-rented (offset-id uint))
     (is-some (map-get? active-rentals offset-id))
+)
+
+(define-map project-discounts
+    uint
+    {
+        discount-percentage: uint,
+        expires-at: uint,
+        uses-remaining: uint,
+        total-uses: uint,
+    }
+)
+
+(define-public (create-discount
+        (project-id uint)
+        (discount-percentage uint)
+        (duration-blocks uint)
+        (max-uses uint)
+    )
+    (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get owner project)) err-unauthorized)
+        (asserts! (is-none (map-get? project-discounts project-id)) err-discount-exists)
+        (asserts! (and (> discount-percentage u0) (<= discount-percentage u100)) err-invalid-discount)
+        (asserts! (> duration-blocks u0) err-invalid-duration)
+        (map-set project-discounts project-id {
+            discount-percentage: discount-percentage,
+            expires-at: (+ stacks-block-height duration-blocks),
+            uses-remaining: max-uses,
+            total-uses: max-uses,
+        })
+        (ok true)
+    )
+)
+
+(define-public (remove-discount (project-id uint))
+    (let ((project (unwrap! (map-get? projects project-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get owner project)) err-unauthorized)
+        (map-delete project-discounts project-id)
+        (ok true)
+    )
+)
+
+(define-read-only (get-effective-price (project-id uint))
+    (match (map-get? projects project-id)
+        project
+            (match (map-get? project-discounts project-id)
+                discount
+                    (if (and
+                            (> (get uses-remaining discount) u0)
+                            (< stacks-block-height (get expires-at discount))
+                        )
+                        (some (- (get price-per-offset project)
+                            (/ (* (get price-per-offset project) (get discount-percentage discount)) u100)
+                        ))
+                        (some (get price-per-offset project))
+                    )
+                (some (get price-per-offset project))
+            )
+        none
+    )
+)
+
+(define-read-only (get-discount-info (project-id uint))
+    (map-get? project-discounts project-id)
+)
+
+(define-read-only (is-discount-active (project-id uint))
+    (match (map-get? project-discounts project-id)
+        discount
+            (and
+                (> (get uses-remaining discount) u0)
+                (< stacks-block-height (get expires-at discount))
+            )
+        false
+    )
 )
